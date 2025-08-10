@@ -1,0 +1,177 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+
+local targetFolder = workspace:WaitForChild("Targets")
+local aimSpeed = 0.1
+
+local isLocked = false
+local lockedTarget = nil
+
+-- Create highlight effect
+local highlight = Instance.new("Highlight")
+highlight.FillColor = Color3.fromRGB(255, 0, 0)
+highlight.FillTransparency = 0.5
+highlight.OutlineTransparency = 0
+highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+highlight.Parent = game:GetService("CoreGui")
+
+-- Create arrow UI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TargetUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = player:WaitForChild("PlayerGui")
+
+local arrow = Instance.new("ImageLabel")
+arrow.Name = "Arrow"
+arrow.Size = UDim2.new(0, 50, 0, 50)
+arrow.Image = "rbxassetid://3926305904" -- Roblox arrow icon
+arrow.BackgroundTransparency = 1
+arrow.Visible = false
+arrow.AnchorPoint = Vector2.new(0.5, 0.5)
+arrow.Parent = screenGui
+
+-- Add GUI to each target once
+for _, target in pairs(targetFolder:GetChildren()) do
+	if target:IsA("Model") and target:FindFirstChild("HumanoidRootPart") and target:FindFirstChildOfClass("Humanoid") then
+		local hrp = target.HumanoidRootPart
+		if not hrp:FindFirstChild("TargetIndicator") then
+			local gui = Instance.new("BillboardGui")
+			gui.Name = "TargetIndicator"
+			gui.Adornee = hrp
+			gui.Size = UDim2.new(0, 100, 0, 100)
+			gui.StudsOffset = Vector3.new(0, 3, 0)
+			gui.AlwaysOnTop = true
+			gui.Enabled = false
+			gui.Parent = hrp
+
+			-- Icon
+			local icon = Instance.new("ImageLabel")
+			icon.Name = "Icon"
+			icon.Size = UDim2.new(1, 0, 1, 0)
+			icon.BackgroundTransparency = 1
+			icon.Image = "rbxassetid://7072718367" -- Target-style icon
+			icon.ImageColor3 = Color3.fromRGB(255, 50, 50)
+			icon.Parent = gui
+
+			-- Health bar
+			local bg = Instance.new("Frame")
+			bg.Name = "HealthBG"
+			bg.Size = UDim2.new(1, 0, 0.1, 0)
+			bg.Position = UDim2.new(0, 0, -0.2, 0)
+			bg.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+			bg.BorderSizePixel = 0
+			bg.Parent = gui
+
+			local bar = Instance.new("Frame")
+			bar.Name = "HealthBar"
+			bar.Size = UDim2.new(1, 0, 1, 0)
+			bar.BackgroundColor3 = Color3.fromRGB(0, 255, 0)
+			bar.BorderSizePixel = 0
+			bar.Parent = bg
+		end
+	end
+end
+
+-- Get closest target on screen
+local function getClosestTarget()
+	local closestTarget = nil
+	local shortestDistance = math.huge
+
+	for _, target in pairs(targetFolder:GetChildren()) do
+		if target:IsA("Model") and target:FindFirstChild("HumanoidRootPart") then
+			local targetPos = target.HumanoidRootPart.Position
+			local screenPoint, onScreen = camera:WorldToViewportPoint(targetPos)
+
+			if onScreen then
+				local center = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+				local distance = (Vector2.new(screenPoint.X, screenPoint.Y) - center).Magnitude
+
+				if distance < shortestDistance then
+					shortestDistance = distance
+					closestTarget = target
+				end
+			end
+		end
+	end
+
+	return closestTarget
+end
+
+-- Toggle aim lock with Q
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.Q then
+		isLocked = not isLocked
+		if isLocked then
+			lockedTarget = getClosestTarget()
+			print("Locked onto target:", lockedTarget and lockedTarget.Name or "None")
+		else
+			lockedTarget = nil
+			print("Unlocked.")
+		end
+	end
+end)
+
+-- Main update loop
+RunService.RenderStepped:Connect(function()
+	local target = nil
+
+	if isLocked then
+		-- If locked, keep using the same target
+		target = lockedTarget
+	else
+		-- Otherwise, find the closest target each frame
+		target = getClosestTarget()
+	end
+
+	-- Auto-aim
+	if isLocked and target and target:FindFirstChild("HumanoidRootPart") then
+		local targetPos = target.HumanoidRootPart.Position
+		local direction = (targetPos - camera.CFrame.Position).Unit
+		local targetCFrame = CFrame.new(camera.CFrame.Position, camera.CFrame.Position + direction)
+		camera.CFrame = camera.CFrame:Lerp(targetCFrame, aimSpeed)
+	end
+
+	-- Update highlight
+	highlight.Adornee = isLocked and target or nil
+
+	-- Update GUIs
+	for _, t in pairs(targetFolder:GetChildren()) do
+		local hrp = t:FindFirstChild("HumanoidRootPart")
+		local hum = t:FindFirstChildOfClass("Humanoid")
+		if hrp and hum then
+			local gui = hrp:FindFirstChild("TargetIndicator")
+			if gui then
+				gui.Enabled = (t == target and isLocked)
+				if gui:FindFirstChild("HealthBG") and gui.HealthBG:FindFirstChild("HealthBar") then
+					local hp = hum.Health
+					local maxHp = hum.MaxHealth
+					gui.HealthBG.HealthBar.Size = UDim2.new(hp / maxHp, 0, 1, 0)
+				end
+			end
+		end
+	end
+
+	-- Arrow pointer
+	if isLocked and target and target:FindFirstChild("HumanoidRootPart") then
+		local screenPoint, onScreen = camera:WorldToViewportPoint(target.HumanoidRootPart.Position)
+		if onScreen then
+			arrow.Visible = false
+		else
+			local dir = (target.HumanoidRootPart.Position - camera.CFrame.Position).Unit
+			local flat = Vector2.new(dir.X, dir.Z).Unit
+			local screenCenter = Vector2.new(camera.ViewportSize.X / 2, camera.ViewportSize.Y / 2)
+			local arrowPos = screenCenter + flat * 200
+
+			arrow.Position = UDim2.new(0, arrowPos.X, 0, arrowPos.Y)
+			arrow.Rotation = math.deg(math.atan2(flat.Y, flat.X))
+			arrow.Visible = true
+		end
+	else
+		arrow.Visible = false
+	end
+end)
